@@ -70,18 +70,32 @@ class TestSanitizeDetail:
     def test_empty_text(self) -> None:
         assert _sanitize_detail("", "command") == ""
 
-    def test_none_sanitizer_passthrough(self) -> None:
+    def test_none_sanitizer_structured(self) -> None:
+        """sanitizer=None 时返回结构化 dict."""
         text = "<tag>content</tag>"
-        assert _sanitize_detail(text, None) == text
+        result = _sanitize_detail(text, None)
+        assert isinstance(result, dict)
+        assert result["type"] == "text"
+        assert result["content"] == "content"
+
+    def test_none_sanitizer_command_text(self) -> None:
+        """sanitizer=None 时命令文本被识别为 command 类型."""
+        result = _sanitize_detail("git status", None)
+        assert isinstance(result, dict)
+        assert result["type"] == "command"
+        assert result["content"] == "git status"
 
     def test_command_sanitizer_strips_html(self) -> None:
         result = _sanitize_detail("<b>bold</b> text", "command")
-        assert "<b>" not in result
-        assert "bold text" == result
+        assert isinstance(result, dict)
+        assert result["type"] == "text"
+        assert "<b>" not in result["content"]
+        assert "bold text" == result["content"]
 
     def test_command_sanitizer_redacts_secrets(self) -> None:
         result = _sanitize_detail("run with token=secret", "command")
-        assert "secret" not in result
+        assert isinstance(result, dict)
+        assert "secret" not in result["content"]
 
     def test_path_sanitizer_basename_only(self) -> None:
         result = _sanitize_detail("/home/user/project/file.py", "path")
@@ -104,12 +118,38 @@ class TestSanitizeDetail:
         assert result == "https://example.com"
 
     def test_unknown_sanitizer_returns_cleaned(self) -> None:
+        """未知 sanitizer 类型时返回清洗后的字符串（非 dict）."""
         result = _sanitize_detail("<b>text</b>", "unknown_type")
+        assert isinstance(result, str)
         assert "<b>" not in result
 
     def test_empty_after_strip_returns_original(self) -> None:
+        """剥离 HTML 后为空，返回原始文本（dict 格式）."""
         result = _sanitize_detail("<>", "command")
-        assert result == "<>"
+        assert isinstance(result, dict)
+        assert result["type"] == "text"
+        assert result["content"] == "<>"
+
+    def test_none_sanitizer_url_detection(self) -> None:
+        """sanitizer=None 时 URL 被识别为 url 类型."""
+        result = _sanitize_detail("https://example.com/path", None)
+        assert isinstance(result, dict)
+        assert result["type"] == "url"
+        assert result["content"] == "https://example.com/path"
+
+    def test_none_sanitizer_file_detection(self) -> None:
+        """sanitizer=None 时文件路径被识别为 file 类型."""
+        result = _sanitize_detail("/home/user/test.py", None)
+        assert isinstance(result, dict)
+        assert result["type"] == "file"
+        assert result["content"] == "/home/user/test.py"
+
+    def test_none_sanitizer_dollar_command(self) -> None:
+        """sanitizer=None 时 $ 开头的命令被识别为 command 类型."""
+        result = _sanitize_detail("$ ls -la", None)
+        assert isinstance(result, dict)
+        assert result["type"] == "command"
+        assert result["content"] == "$ ls -la"
 
 
 class TestBasenameOnly:
@@ -357,3 +397,22 @@ class TestToolUseTracker:
         tracker.record_end("read", output="ok")
         steps = tracker.build_display_steps()
         assert steps[0]["elapsed_ms"] == pytest.approx(2500.0)
+
+    def test_structured_detail_command(self) -> None:
+        """结构化 detail：命令类型渲染为 lark_md + 代码块."""
+        tracker = ToolUseTracker()
+        tracker.record_start("exec", "ls -la /tmp")
+        steps = tracker.build_display_steps()
+        assert isinstance(steps[0]["detail"], dict)
+        assert steps[0]["detail"]["type"] == "command"
+
+    def test_structured_detail_file(self) -> None:
+        """结构化 detail：文件路径类型."""
+        tracker = ToolUseTracker()
+        tracker.record_start("edit", "/home/user/test.py")
+        steps = tracker.build_display_steps()
+        assert isinstance(steps[0]["detail"], dict)
+        assert steps[0]["detail"]["type"] == "file"
+
+
+__all__ = []

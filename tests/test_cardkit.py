@@ -379,3 +379,81 @@ class TestBuildCompleteCard:
         card = build_complete_card()
         elements = card.get("elements", card.get("body", {}).get("elements", []))
         assert any("完成" in str(e) or "Done" in str(e) for e in elements)
+
+    def test_tool_step_detail_command_renders_markdown(self) -> None:
+        """命令类型 detail 应渲染为 markdown 组件，内容为代码块."""
+        from hermes_lark_streaming.cardkit import _build_tool_step_detail
+        step = {
+            "name": "exec",
+            "detail": {"type": "command", "content": "ls -la"},
+            "status": "success",
+        }
+        result = _build_tool_step_detail(step)
+        assert result is not None
+        assert result["tag"] == "markdown"
+        assert "```bash" in result["content"]
+        assert "$ ls -la" in result["content"]
+
+    def test_tool_step_detail_file_renders_inline_code(self) -> None:
+        """文件类型 detail 应渲染为内联代码格式."""
+        from hermes_lark_streaming.cardkit import _build_tool_step_detail
+        step = {
+            "name": "edit",
+            "detail": {"type": "file", "content": "/home/user/test.py"},
+            "status": "success",
+        }
+        result = _build_tool_step_detail(step)
+        assert result is not None
+        assert result["tag"] == "markdown"
+        assert "📄" in result["content"]
+        assert "`/home/user/test.py`" in result["content"]
+
+    def test_tool_step_detail_url_renders_link(self) -> None:
+        """URL 类型 detail 应渲染为 markdown 超链接."""
+        from hermes_lark_streaming.cardkit import _build_tool_step_detail
+        step = {
+            "name": "fetch",
+            "detail": {"type": "url", "content": "https://example.com/page"},
+            "status": "success",
+        }
+        result = _build_tool_step_detail(step)
+        assert result is not None
+        assert result["tag"] == "markdown"
+        assert "[🔗" in result["content"]
+        assert "](https://example.com/page)" in result["content"]
+
+    def test_tool_step_output_error_red_highlight(self) -> None:
+        """错误输出应有 ⚠️ 前缀和红色高亮."""
+        from hermes_lark_streaming.cardkit import _build_tool_step_output
+        step = {
+            "name": "exec",
+            "status": "error",
+            "error_block": {
+                "language": "text",
+                "content": "File not found",
+                "fenced": "```text\nFile not found\n```",
+            },
+        }
+        result = _build_tool_step_output(step)
+        assert result is not None
+        assert result["tag"] == "markdown"
+        assert "⚠️" in result["content"]
+        assert "<font color='red'>" in result["content"]
+
+    def test_tool_step_output_result_no_red(self) -> None:
+        """正常结果不应有红色高亮."""
+        from hermes_lark_streaming.cardkit import _build_tool_step_output
+        step = {
+            "name": "exec",
+            "status": "success",
+            "result_block": {
+                "language": "text",
+                "content": "output data",
+                "fenced": "```text\noutput data\n```",
+            },
+        }
+        result = _build_tool_step_output(step)
+        assert result is not None
+        assert result["tag"] == "markdown"
+        assert "⚠️" not in result["content"]
+        assert "<font color='red'>" not in result["content"]

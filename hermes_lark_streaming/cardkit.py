@@ -15,6 +15,7 @@ _LOADING_IMG_KEY = "img_v3_02vb_496bec09-4b43-4773-ad6b-0cdd103cd2bg"
 
 _MAX_CARD_TABLES = 3
 _MAX_CHUNK_CHARS = 2400
+_MAX_OUTPUT_CHARS = 1500
 
 _LOCALES = ["zh_cn", "en_us"]
 
@@ -182,7 +183,7 @@ def _streaming_element(content: str = "") -> dict:
         "tag": "markdown",
         "content": content,
         "text_align": "left",
-        "text_size": "normal_v2",
+        "text_size": "normal",
         "margin": "0px 0px 0px 0px",
         "element_id": STREAMING_ELEMENT_ID,
     }
@@ -223,7 +224,7 @@ def _build_tool_panel(steps: list[dict], elapsed_ms: float = 0, *, expanded: boo
             "content": f"🛠️ {' · '.join(en_parts)}",
             "i18n_content": _i18n(f"🛠️ {' · '.join(en_parts)}", f"🛠️ {' · '.join(zh_parts)}"),
             "text_color": "grey",
-            "text_size": "notation",
+            "text_size": "normal",
         },
         elements=children,
     )
@@ -242,71 +243,139 @@ def _build_tool_step_elements(step: dict) -> list[dict]:
     return elements
 
 
+_ICON_EMOJI_MAP = {
+    "read_outlined": "📖",
+    "edit_outlined": "✏️",
+    "search_outlined": "🔍",
+    "browser-mac_outlined": "🌐",
+    "terminal_outlined": "💻",
+    "setting_outlined": "⚙️",
+    "tool_02": "🔧",
+}
+
+
 def _build_tool_step_title(step: dict) -> dict:
     status = step.get("status", "running")
     status_info = _tool_status_info(status)
     title = step.get("title", step.get("name", "tool"))
-    content = f"**{_escape_md(title)}** · <font color='{status_info['color']}'>{status_info['label']}</font>"
+    icon_token = step.get("icon", "tool_02")
+    emoji = _ICON_EMOJI_MAP.get(icon_token, "🔧")
+    content = f"{emoji} **{_escape_md(title)}** · <font color='{status_info['color']}'>{status_info['label']}</font>"
     return {
-        "tag": "div",
-        "icon": {
-            "tag": "standard_icon",
-            "token": step.get("icon", "tool_02"),
-            "color": "grey",
-        },
-        "text": {
-            "tag": "lark_md",
-            "content": content,
-            "text_size": "notation",
-        },
+        "tag": "markdown",
+        "content": content,
+        "text_size": "notation",
     }
 
 
 def _build_tool_step_detail(step: dict) -> dict | None:
-    detail = step.get("detail", "").strip()
+    detail = step.get("detail", "")
     if not detail:
         return None
+    # 结构化 detail（dict 格式）
+    if isinstance(detail, dict) and "type" in detail:
+        return _render_structured_detail(detail)
+    # 字符串 detail：保持原有逻辑
+    detail_str = str(detail).strip()
+    if not detail_str:
+        return None
     return {
-        "tag": "div",
+        "tag": "markdown",
+        "content": f"<font color='grey'>{_escape_md(detail_str)}</font>",
+        "text_size": "notation",
         "margin": "0px 0px 0px 22px",
-        "text": {
-            "tag": "plain_text",
-            "content": detail,
-            "text_color": "grey",
+    }
+
+
+def _render_structured_detail(detail: dict) -> dict | None:
+    """根据 detail 类型渲染不同的卡片元素."""
+    dtype = detail.get("type", "text")
+    content = detail.get("content", "")
+    if not content:
+        return None
+
+    if dtype == "command":
+        # 命令：markdown 代码块，语言标记为 bash
+        if not content.startswith("$ "):
+            display = f"$ {content}"
+        else:
+            display = content
+        md_content = f"```bash\n{display}\n```"
+        return {
+            "tag": "markdown",
+            "content": md_content,
             "text_size": "notation",
-        },
+            "margin": "0px 0px 0px 22px",
+        }
+
+    if dtype == "url":
+        # URL：markdown 超链接，长 URL 截断显示文本
+        display_text = content
+        if len(display_text) > 60:
+            display_text = display_text[:57] + "..."
+        # Escape markdown special chars in URL to prevent injection
+        safe_content = content.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]").replace(")", "\\)")
+        md_content = f"[🔗 {display_text}]({safe_content})"
+        return {
+            "tag": "markdown",
+            "content": md_content,
+            "text_size": "notation",
+            "margin": "0px 0px 0px 22px",
+        }
+
+    if dtype == "file":
+        # 文件路径：内联代码格式，前面加 📄 图标
+        # 转义反引号防止破坏 markdown
+        safe_content = content.replace("`", "\\`")
+        md_content = f"📄 `{safe_content}`"
+        return {
+            "tag": "markdown",
+            "content": md_content,
+            "text_size": "notation",
+            "margin": "0px 0px 0px 22px",
+        }
+
+    # text 类型：转义后渲染，防止 markdown 特殊字符破坏布局
+    return {
+        "tag": "markdown",
+        "content": _escape_md(content),
+        "text_size": "notation",
+        "margin": "0px 0px 0px 22px",
     }
 
 
 def _build_tool_step_output(step: dict) -> dict | None:
+    """构建工具输出 — 不嵌套 collapsible_panel，直接用 markdown 元素."""
     error_block = step.get("error_block")
     result_block = step.get("result_block")
 
     lines: list[str] = []
     if error_block:
-        lines.append("**Error**")
-        lines.append(
+        fenced = (
             error_block.get("fenced")
             or _format_code_block(error_block.get("content", ""), error_block.get("language", "text"))
         )
+        lines.append(f"⚠️ <font color='red'>**Error**</font>")
+        lines.append(fenced)
     elif result_block:
+        raw_content = result_block.get("content", "")
+        fenced = result_block.get("fenced") or _format_code_block(raw_content, result_block.get("language", "json"))
+        # 截断长输出避免滚动条 — 保留闭合围栏
+        if len(fenced) > _MAX_OUTPUT_CHARS:
+            lang = result_block.get("language", "json")
+            truncated_content = raw_content[:_MAX_OUTPUT_CHARS]
+            fenced = _format_code_block(truncated_content + "\n... (truncated)", lang)
         lines.append("**Result**")
-        lines.append(
-            result_block.get("fenced")
-            or _format_code_block(result_block.get("content", ""), result_block.get("language", "json"))
-        )
+        lines.append(fenced)
 
     if not lines:
         return None
 
     return {
-        "tag": "div",
+        "tag": "markdown",
+        "content": "\n".join(lines),
+        "text_size": "normal",
         "margin": "0px 0px 0px 22px",
-        "text": {
-            "tag": "lark_md",
-            "content": "\n".join(lines),
-            "text_size": "notation",
-        },
     }
 
 

@@ -9,6 +9,30 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+# 命令行关键词集合 — 用于 _classify_detail 识别命令类型
+_CMD_WORDS = frozenset({
+    "bash", "python", "python3", "node", "npm", "npx", "git", "ls", "cat",
+    "grep", "find", "cd", "export", "curl", "wget", "ssh", "docker",
+    "kubectl", "make", "cargo", "go", "pip", "yarn", "pnpm", "bun",
+    "ruby", "perl", "php", "java", "javac", "rustc", "gcc", "g++",
+    "clang", "cmake", "ninja", "terraform", "ansible", "helm", "aws",
+    "gcloud", "az", "sudo", "apt", "yum", "brew", "pacman", "systemctl",
+    "service", "journalctl", "tmux", "vim", "nano", "emacs", "code",
+    "conda", "poetry", "pytest", "mypy", "ruff", "black", "isort",
+    "echo", "mkdir", "rm", "cp", "mv", "chmod", "chown", "tar", "zip",
+    "unzip", "head", "tail", "wc", "sort", "uniq", "diff", "patch",
+})
+
+# 文件扩展名集合 — 用于 _classify_detail 识别文件路径
+_FILE_EXTENSIONS = frozenset({
+    ".py", ".js", ".ts", ".tsx", ".jsx", ".json", ".yaml", ".yml",
+    ".md", ".txt", ".sh", ".bash", ".zsh", ".go", ".rs", ".java",
+    ".c", ".cpp", ".h", ".hpp", ".cs", ".rb", ".php", ".swift",
+    ".kt", ".scala", ".r", ".lua", ".pl", ".toml", ".cfg", ".ini",
+    ".conf", ".env", ".lock", ".csv", ".tsv", ".xml", ".html", ".css",
+    ".scss", ".less", ".sql", ".proto", ".graphql", ".dockerfile",
+})
+
 
 @dataclass
 class ToolStep:
@@ -66,16 +90,52 @@ def redact_inline_secrets(value: str) -> str:
     )
 
 
-def _sanitize_detail(text: str, sanitizer: str | None) -> str:
-    """根据 sanitizer 类型清洗 detail 文本."""
-    if not text or not sanitizer:
+def _classify_detail(cleaned: str) -> dict[str, str]:
+    """对清洗后的文本做结构化识别，返回 {"type": ..., "content": ...}."""
+    stripped = cleaned.lstrip()
+    # $ 或 > 开头的行视为命令
+    if stripped.startswith(("$", ">")):
+        return {"type": "command", "content": cleaned}
+    # 第一个单词在命令集合中
+    first_word = stripped.split()[0].lower() if stripped else ""
+    if first_word in _CMD_WORDS:
+        return {"type": "command", "content": cleaned}
+    # URL 特征
+    if re.match(r"https?://", stripped):
+        return {"type": "url", "content": cleaned}
+    # 文件路径特征：以 /、./、~/、C:\ 开头，或匹配常见扩展名
+    if re.match(r"^[~/.]", cleaned) or re.match(r"^[A-Za-z]:\\", cleaned):
+        return {"type": "file", "content": cleaned}
+    if re.search(r"\.[A-Za-z]{1,6}$", cleaned):
+        ext_match = re.search(r"(\.[A-Za-z]{1,6})$", cleaned)
+        if ext_match and ext_match.group(1).lower() in _FILE_EXTENSIONS:
+            return {"type": "file", "content": cleaned}
+    return {"type": "text", "content": cleaned}
+
+
+def _sanitize_detail(text: str, sanitizer: str | None) -> str | dict[str, str]:
+    """根据 sanitizer 类型清洗 detail 文本.
+    - sanitizer 为 "path"、"search"、"url" 时返回字符串（保持原有逻辑）
+    - sanitizer 为 None 或 "command" 时返回结构化 dict。
+      注：sanitizer=None 触发结构化分类（_classify_detail），write/edit 工具使用此模式以显示完整路径和结果。
+    """
+    if not text:
+        if not sanitizer:
+            return {"type": "text", "content": text}
         return text
+    if not sanitizer:
+        # sanitizer 为 None：只做 HTML 标签剥离，然后结构化识别
+        cleaned = re.sub(r"<[^>]+>", "", text).strip()
+        if not cleaned:
+            return {"type": "text", "content": text}
+        return _classify_detail(cleaned)
     cleaned = re.sub(r"<[^>]+>", "", text).strip()
     if not cleaned:
         return text
     if sanitizer == "command":
         cleaned = redact_inline_secrets(cleaned)
-        return _redact_paths(cleaned)
+        cleaned = _redact_paths(cleaned)
+        return _classify_detail(cleaned)
     if sanitizer == "path":
         return _basename_only(
             re.sub(r'^(?:from|file|path)\s+', '', cleaned, flags=re.IGNORECASE).strip()
@@ -117,7 +177,7 @@ _TOOL_DESCRIPTORS: list[dict[str, Any]] = [
         "aliases": ["write", "edit"],
         "icon": "edit_outlined",
         "title": "Edit",
-        "sanitizer": "path",
+        "sanitizer": None,
         "no_result": True,
     },
     {
@@ -139,6 +199,12 @@ _TOOL_DESCRIPTORS: list[dict[str, Any]] = [
         "aliases": ["exec", "bash", "command", "run"],
         "icon": "setting_outlined",
         "title": "Run command",
+        "sanitizer": "command",
+    },
+    {
+        "aliases": ["execute_code", "execute-code", "code_exec"],
+        "icon": "setting_outlined",
+        "title": "Execute code",
         "sanitizer": "command",
     },
     {
